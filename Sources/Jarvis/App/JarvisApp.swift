@@ -180,8 +180,17 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
             .store(in: &cancellables)
     }
 
+    private func currentPopoverCGFrame() -> CGRect? {
+        guard let win = popover?.contentViewController?.view.window,
+              let primaryH = NSScreen.screens.first?.frame.height else {
+            return nil
+        }
+        let f = win.frame
+        return CGRect(x: f.origin.x, y: primaryH - f.origin.y - f.height, width: f.width, height: f.height)
+    }
+
     public func popoverWillShow(_ notification: Notification) {
-        PopoverMetricsState.shared.retainVisibility()
+        PopoverMetricsState.shared.setPopoverVisible(true, cgFrame: currentPopoverCGFrame())
         AppState.shared.refreshMemoryUsage()
         memTimer?.cancel()
         memTimer = Task { @MainActor in
@@ -193,10 +202,14 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
         }
     }
 
+    public func popoverDidShow(_ notification: Notification) {
+        PopoverMetricsState.shared.setPopoverVisible(true, cgFrame: currentPopoverCGFrame())
+    }
+
     public func popoverDidClose(_ notification: Notification) {
         memTimer?.cancel()
         memTimer = nil
-        PopoverMetricsState.shared.releaseVisibility()
+        PopoverMetricsState.shared.setPopoverVisible(false, cgFrame: nil)
     }
 
     private nonisolated static func wireHardwareCallbacks() {
@@ -273,6 +286,9 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
         pop.contentViewController = host
         pop.contentSize = NSSize(width: 444, height: 590)
         self.popover = pop
+        PopoverMetricsState.shared.onRequestCloseSettingsPopover = { [weak self] in
+            self?.closePopoverAndYieldFocus()
+        }
 
         refreshMenuBarAppearance()
     }
@@ -338,6 +354,12 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
 
     private func closePopover() {
         popover?.performClose(nil)
+    }
+
+    private func closePopoverAndYieldFocus() {
+        popover?.performClose(nil)
+        PopoverMetricsState.shared.setPopoverVisible(false, cgFrame: nil)
+        NSApp.deactivate()
     }
 
     private func showQuickContextMenu() {

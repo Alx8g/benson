@@ -58,7 +58,6 @@ public struct SettingsView: View {
         }
         .frame(width: 444, height: 600)
         .onAppear {
-            PopoverMetricsState.shared.retainVisibility()
             appState.refreshKeychainStatus()
             appState.isEarlybirdAvailable = EarlybirdLocalSTT.isAvailableOnDisk()
             appState.isSileroVADInstalled = SileroVADController.isModelCachedOnDisk()
@@ -66,9 +65,6 @@ public struct SettingsView: View {
             appState.refreshMemoryUsage()
             refreshPermissions()
             dismissFocus()
-        }
-        .onDisappear {
-            PopoverMetricsState.shared.releaseVisibility()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             refreshPermissions()
@@ -973,8 +969,14 @@ public struct SettingsView: View {
                         Button("Reset 30d") { appState.resetMonthlyUsage() }
                             .controlSize(.mini)
                     }
+                    if !appState.recentLog.isEmpty {
+                        Button("Clear Log") { appState.clearLogs() }
+                            .controlSize(.mini)
+                            .help("Clear the activity log (in memory and on disk)")
+                    }
                     Button("Refresh") { refreshPermissions() }
                         .controlSize(.mini)
+                        .help("Refresh macOS permissions and RAM usage")
                 }
 
                 if !appState.recentLog.isEmpty {

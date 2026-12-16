@@ -126,6 +126,10 @@ private final class PrecompiledBrowserAppleScriptRunner: @unchecked Sendable {
         var activeTabTerm: String {
             self == .safari ? "current tab" : "active tab"
         }
+
+        var unminimizeProp: String {
+            (self == .chrome || self == .brave) ? "minimized" : "miniaturized"
+        }
     }
 
     private func compiledScript(cacheKey: String, source: String) -> NSAppleScript? {
@@ -278,7 +282,7 @@ private final class PrecompiledBrowserAppleScriptRunner: @unchecked Sendable {
                             \(selectBody)
                             if shouldActivate is 1 then
                                 try
-                                    set miniaturized of w to false
+                                    set \(kind.unminimizeProp) of w to false
                                 end try
                                 set index of w to 1
                                 activate
@@ -319,7 +323,7 @@ private final class PrecompiledBrowserAppleScriptRunner: @unchecked Sendable {
                             set URL of \(kind.activeTabTerm) of front window to targetURL
                             if shouldActivate is 1 then
                                 try
-                                    set miniaturized of front window to false
+                                    set \(kind.unminimizeProp) of front window to false
                                 end try
                                 activate
                             end if
@@ -368,17 +372,43 @@ private final class PrecompiledBrowserAppleScriptRunner: @unchecked Sendable {
                         set active tab index of w to (count of tabs of w)
                     """
                 }
+                let zeroWindowBody: String
+                switch kind {
+                case .safari:
+                    zeroWindowBody = """
+                        make new document with properties {URL:targetURL}
+                        if shouldActivate is 1 then
+                            activate
+                        end if
+                        return "OPENED_IN_EXISTING"
+                    """
+                case .chrome, .brave:
+                    zeroWindowBody = """
+                        make new window
+                        set w to front window
+                        set URL of active tab of w to targetURL
+                        if shouldActivate is 1 then
+                            set index of w to 1
+                            activate
+                        end if
+                        return "OPENED_IN_EXISTING"
+                    """
+                case .arc:
+                    zeroWindowBody = """
+                        return "NO_WINDOW"
+                    """
+                }
                 let source = """
                 on openinexisting(targetURL, shouldActivate)
                     with timeout of 2 seconds
                         tell application "\(kind.rawValue)"
                             if (count of windows) is 0 then
-                                return "NO_WINDOW"
+                                \(zeroWindowBody)
                             end if
                             set w to front window
                             if shouldActivate is 1 then
                                 try
-                                    set miniaturized of w to false
+                                    set \(kind.unminimizeProp) of w to false
                                 end try
                             end if
                             \(makeTabBody)
@@ -638,6 +668,24 @@ public actor SystemToolsEngine {
                 }
             }
 
+            // Cold-start Brave/Chrome cleanly BEFORE navigating so macOS `NSWorkspace.open(url)` never races
+            // Chromium's startup `New tab` window (which otherwise spawns 2 windows with YouTube buried behind!).
+            if allowTabReuse,
+               activateBrowser,
+               !Self.isBrowserRunning(named: browser),
+               (browser == "Brave Browser" || browser == "Google Chrome") {
+                let launched = await openApp(browser)
+                if launched.ok {
+                    for _ in 0..<14 {
+                        try? await Task.sleep(nanoseconds: 150_000_000)
+                        if let snap = await PrecompiledBrowserAppleScriptRunner.shared.fetchBulkTabSnapshot(browser: browser),
+                           !snap.windows.isEmpty {
+                            break
+                        }
+                    }
+                }
+            }
+
             // Fast-path 2: AppleScript tab reuse ONLY when AppleScript/Shell is enabled and browser is running
             if allowTabReuse,
                Self.isBrowserRunning(named: browser),
@@ -852,11 +900,49 @@ public actor SystemToolsEngine {
     ) async -> TabReuseOutcome {
         // Bulk 1-IPC `URL of every tab of every window` via precompiled NSAppleScript on serial queue,
         // pure-Swift exact hostname boundary matching, then O(1) out-of-band AppleEvent subroutine call!
-        guard let snap = await PrecompiledBrowserAppleScriptRunner.shared.fetchBulkTabSnapshot(browser: browser) else {
+        guard let snap = await PrecompiledBrowserAppleScriptRunner.shared.fetchBulkTabSnapshot(browser: browser),
+              !snap.windows.isEmpty else {
             return .miss
         }
-        for (wZeroIdx, tabs) in snap.windows.enumerated() {
-            for (tZeroIdx, tabURL) in tabs.enumerated() {
+
+        // 1. Always check the FRONT window (window 1) first so multi-window users stay in the window they're looking at!
+        if let frontTabs = snap.windows.first {
+            for (tZeroIdx, tabURL) in frontTabs.enumerated() {
+                if Self.tabURLMatchesHost(tabURL, targetHost: host) {
+                    let ok = await PrecompiledBrowserAppleScriptRunner.shared.focusTab(
+                        browser: browser,
+                        windowIndex: 1,
+                        tabIndex: tZeroIdx + 1,
+                        targetURL: targetURL,
+                        keepPath: keepExistingPathIfRoot,
+                        activateBrowser: activateBrowser
+                    )
+                    return ok ? .focusedOrNavigatedSameHost : .miss
+                }
+            }
+        }
+
+        // 2. If the front window's active tab is a blank New Tab or search page, navigate it in place
+        // instead of jumping away to a different background browser window!
+        if Self.isDisposableBrowserTabURL(snap.activeURL) {
+            let ok = await PrecompiledBrowserAppleScriptRunner.shared.replaceActiveTab(
+                browser: browser,
+                targetURL: targetURL,
+                activateBrowser: activateBrowser
+            )
+            return ok ? .replacedDisposableTab : .miss
+        }
+
+        // 3. If the user is ALREADY actively inside this browser, stay in their front window (open a new tab there
+        // via `openNewTabInExistingWindow`) instead of silently opening/focusing a tab in a different browser window!
+        let frontAppName = NSWorkspace.shared.frontmostApplication?.localizedName ?? ""
+        if frontAppName.caseInsensitiveCompare(browser) == .orderedSame {
+            return .miss
+        }
+
+        // 4. Otherwise (browser was in the background), reuse a matching tab in any other open window.
+        for wZeroIdx in 1..<snap.windows.count {
+            for (tZeroIdx, tabURL) in snap.windows[wZeroIdx].enumerated() {
                 if Self.tabURLMatchesHost(tabURL, targetHost: host) {
                     let ok = await PrecompiledBrowserAppleScriptRunner.shared.focusTab(
                         browser: browser,
@@ -869,14 +955,6 @@ public actor SystemToolsEngine {
                     return ok ? .focusedOrNavigatedSameHost : .miss
                 }
             }
-        }
-        if !snap.windows.isEmpty, Self.isDisposableBrowserTabURL(snap.activeURL) {
-            let ok = await PrecompiledBrowserAppleScriptRunner.shared.replaceActiveTab(
-                browser: browser,
-                targetURL: targetURL,
-                activateBrowser: activateBrowser
-            )
-            return ok ? .replacedDisposableTab : .miss
         }
         return .miss
     }

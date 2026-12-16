@@ -146,6 +146,14 @@ public final class JarvisOrchestrator {
     private var pendingZoomRequest: (center: CGPoint, size: CGSize?)?
     /// C13: Active CDP tab targeted by zero-hijack Background Mode browser automation.
     private var backgroundCDPTabID: String?
+    /// Active user command text for the current task (used to prevent unrequested `watch_screen`/`guide_steps` triggers).
+    private var activeUserCommand: String = ""
+
+    private static let compactUtilityApps: Set<String> = [
+        "calculator", "clock", "stickies", "system settings", "system preferences",
+        "quicktime player", "font book", "digital color meter", "screenshot",
+        "voice memos", "dictionary", "reminders", "activity monitor"
+    ]
 
     public var hasRunningTask: Bool {
         activeTask != nil
@@ -816,6 +824,12 @@ public final class JarvisOrchestrator {
             return
         }
 
+        // If the user just clicked Benson's menu bar popover (e.g. New Session) and started speaking,
+        // cleanly close the Settings popover and yield focus back to their active app before acting!
+        if PopoverMetricsState.shared.isVisible {
+            PopoverMetricsState.shared.onRequestCloseSettingsPopover?()
+        }
+
         // C16b: Record both voice and typed commands in Notch Bar command history
         NotchCommandBarController.shared.recordCommandHistory(trimmed)
         AppState.shared.hideUndoChip()
@@ -1116,6 +1130,7 @@ public final class JarvisOrchestrator {
         let clock = ContinuousClock()
         let start = clock.now
         let state = AppState.shared
+        activeUserCommand = command
 
         func cancelDraftIfUnused() {
             if let d = matchingDraft {
@@ -2613,6 +2628,7 @@ public final class JarvisOrchestrator {
                     lastSpeculativePreOpen = nil
                     let res = await pre.task.value
                     if res.ok {
+                        await autoFillOpenedAppWindowIfAppropriate(appName: canonical, excludedApps: excludedApps)
                         ScreenVisionEngine.shared.invalidateBufferedFrame()
                         recordTier0SessionExchange(command: raw, summary: "open_app \(canonical)")
                         return ""
@@ -2626,6 +2642,7 @@ public final class JarvisOrchestrator {
                 if SafetyGate.evaluateRisk(for: step, excludedAppNames: excludedApps) == nil {
                     let res = await SystemToolsEngine.shared.openApp(canonical, excludedAppNames: excludedApps)
                     if res.ok {
+                        await autoFillOpenedAppWindowIfAppropriate(appName: canonical, excludedApps: excludedApps)
                         ScreenVisionEngine.shared.invalidateBufferedFrame()
                         recordTier0SessionExchange(command: raw, summary: "open_app \(canonical)")
                         return ""
@@ -3185,6 +3202,9 @@ public final class JarvisOrchestrator {
             return (ok ? "replaced selection (\(txt.count) chars)" : "failed to replace selection", nil, !ok, false)
 
         case "guide_steps":
+            guard Self.commandExplicitlyRequestedGuide(activeUserCommand) else {
+                return ("skipped unrequested guide overlay — act directly instead", nil, false, false)
+            }
             guard let rawSteps = a.steps, !rawSteps.isEmpty else {
                 return ("missing guide steps", nil, true, false)
             }
@@ -3203,6 +3223,10 @@ public final class JarvisOrchestrator {
             return ("started interactive guide (\(items.count) steps)", nil, false, false)
 
         case "watch_screen":
+            guard Self.commandExplicitlyRequestedWatcher(activeUserCommand) else {
+                try? await Task.sleep(nanoseconds: 350_000_000)
+                return ("waited briefly for page update (do not use watch_screen unless user explicitly asks to watch/notify)", nil, false, false)
+            }
             let cond = (a.condition ?? a.target ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !cond.isEmpty else { return ("missing watch condition", nil, true, false) }
             let condLow = cond.lowercased()
@@ -3427,7 +3451,11 @@ public final class JarvisOrchestrator {
 
         case "open_app":
             guard let target = a.target else { return ("missing target", nil, true, false) }
-            let r = await SystemToolsEngine.shared.openApp(Self.canonicalAppName(target), excludedAppNames: excludedApps)
+            let canonical = Self.canonicalAppName(target)
+            let r = await SystemToolsEngine.shared.openApp(canonical, excludedAppNames: excludedApps)
+            if r.ok {
+                await autoFillOpenedAppWindowIfAppropriate(appName: canonical, excludedApps: excludedApps)
+            }
             return (r.output, nil, !r.ok, false)
 
         case "open_url":
@@ -4538,6 +4566,38 @@ public final class JarvisOrchestrator {
             }
         }
         return text
+    }
+
+    private func autoFillOpenedAppWindowIfAppropriate(appName: String, excludedApps: Set<String>) async {
+        let low = appName.lowercased()
+        guard !Self.compactUtilityApps.contains(low) else { return }
+        try? await Task.sleep(nanoseconds: 160_000_000)
+        let bounds = activeScreenVisibleTopLeftFrame()
+        _ = await Task.detached(priority: .high) {
+            AccessibilityEngine.shared.fillFrontmostWindowIfCompact(
+                visibleBoundsTopLeft: bounds,
+                excludedAppNames: excludedApps
+            )
+        }.value
+    }
+
+    private nonisolated static func commandExplicitlyRequestedWatcher(_ command: String) -> Bool {
+        let low = command.lowercased()
+        let cues = [
+            "watch ", "watch until", "tell me when", "let me know when", "notify me",
+            "alert me", "ping me", "wait until", "when it finishes", "when it's done",
+            "when this finishes", "when the build", "when the download", "when the export"
+        ]
+        return cues.contains { low.contains($0) }
+    }
+
+    private nonisolated static func commandExplicitlyRequestedGuide(_ command: String) -> Bool {
+        let low = command.lowercased()
+        let cues = [
+            "guide me", "guide ", "walk me through", "show me how", "teach me",
+            "step by step", "step-by-step", "where is ", "point out"
+        ]
+        return cues.contains { low.contains($0) }
     }
 
     private nonisolated static func todayDateString() -> String {

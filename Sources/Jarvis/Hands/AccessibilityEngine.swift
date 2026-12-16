@@ -598,11 +598,11 @@ public final class AccessibilityEngine: @unchecked Sendable {
         var pid: pid_t = 0
         AXUIElementGetPid(resolvedEl, &pid)
 
-        // If AX hit-testing lands on Benson's own transient floating HUD/Status Pill while our Settings
-        // popover is CLOSED and another app (e.g. Brave's URL bar) is frontmost, pierce through to the
-        // real frontmost app so SafetyGate inspects the true target instead of false-blocking our own HUD!
+        // If AX hit-testing lands on Benson's own transient floating HUD/Status Pill outside our Settings
+        // popover while another app (e.g. Brave's URL bar) is frontmost, pierce through to the real
+        // frontmost app so SafetyGate inspects the true target instead of false-blocking our own HUD!
         if pid == getpid(),
-           !PopoverMetricsState.isVisibleForAudioTap,
+           !PopoverMetricsState.isPointInsideOpenSettingsPopover(globalPoint),
            let front = NSWorkspace.shared.frontmostApplication,
            front.processIdentifier != getpid() {
             let frontPID = front.processIdentifier
@@ -851,7 +851,7 @@ public final class AccessibilityEngine: @unchecked Sendable {
         var hitPID: pid_t = 0
         AXUIElementGetPid(hitEl, &hitPID)
         if hitPID == getpid() {
-            guard !PopoverMetricsState.isVisibleForAudioTap,
+            guard !PopoverMetricsState.isPointInsideOpenSettingsPopover(globalPoint),
                   let front = NSWorkspace.shared.frontmostApplication,
                   front.processIdentifier != getpid() else {
                 return (false, "Blocked background AXPress on Benson UI")
@@ -1135,5 +1135,47 @@ public final class AccessibilityEngine: @unchecked Sendable {
         let r2 = AXUIElementSetAttributeValue(win, kAXSizeAttribute as CFString, sizeVal)
         _ = AXUIElementSetAttributeValue(win, kAXPositionAttribute as CFString, posVal)
         return r1 == .success || r2 == .success
+    }
+
+    /// Expands the frontmost app's window to fill the visible screen (menu bar to Dock, NOT native macOS Full Screen)
+    /// when it opens noticeably smaller than the display, skipping already-filled or native full-screen windows.
+    @discardableResult
+    public func fillFrontmostWindowIfCompact(
+        visibleBoundsTopLeft: CGRect,
+        excludedAppNames: Set<String> = []
+    ) -> Bool {
+        guard let front = NSWorkspace.shared.frontmostApplication else { return false }
+        let name = front.localizedName ?? ""
+        let bid = front.bundleIdentifier ?? ""
+        if PrivacyAppPolicy.isSystemSecurityOrSelf(bundleID: bid) { return false }
+        if !excludedAppNames.isEmpty && PrivacyAppPolicy.isPrivacyBlocked(appName: name, bundleID: bid, userExcludedApps: excludedAppNames) {
+            return false
+        }
+
+        let appEl = AXUIElementCreateApplication(front.processIdentifier)
+        AXUIElementSetMessagingTimeout(appEl, 0.20)
+        var winRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(appEl, kAXFocusedWindowAttribute as CFString, &winRef) == .success,
+              let winRef else {
+            return false
+        }
+        let win = winRef as! AXUIElement
+        AXUIElementSetMessagingTimeout(win, 0.20)
+
+        // Never touch native macOS Spaces full-screen windows
+        var fsRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(win, "AXFullScreen" as CFString, &fsRef) == .success,
+           let isFS = fsRef as? Bool, isFS {
+            return false
+        }
+
+        // Skip if window already fills >= 85% of the visible screen in both dimensions
+        if let cur = frameAttr(win),
+           cur.width >= visibleBoundsTopLeft.width * 0.85,
+           cur.height >= visibleBoundsTopLeft.height * 0.85 {
+            return false
+        }
+
+        return arrangeFrontmostWindow(.maximize, visibleBoundsTopLeft: visibleBoundsTopLeft, excludedAppNames: excludedAppNames)
     }
 }

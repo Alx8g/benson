@@ -289,8 +289,12 @@ public final class PopoverMetricsState: ObservableObject {
     @Published public var memoryMB: Int = 0
 
     private nonisolated static let visibilityLock = OSAllocatedUnfairLock(initialState: false)
+    private nonisolated static let popoverFrameLock = OSAllocatedUnfairLock<CGRect?>(initialState: nil)
     private var visibleRefCount: Int = 0
     private var bufferedHeardPreview: String = ""
+
+    /// Callback wired by `JarvisAppDelegate` to dismiss the Settings popover and yield focus back to the user's app.
+    public var onRequestCloseSettingsPopover: (() -> Void)?
 
     private init() {}
 
@@ -299,12 +303,34 @@ public final class PopoverMetricsState: ObservableObject {
         visibilityLock.withLock { $0 }
     }
 
+    /// Thread-safe ~6 ns geometric check for Accessibility hit-testing: returns `true` ONLY when Benson's Settings
+    /// popover is genuinely open AND `point` falls inside it (or frame is not yet known).
+    public nonisolated static func isPointInsideOpenSettingsPopover(_ point: CGPoint, padding: CGFloat = 12) -> Bool {
+        guard visibilityLock.withLock({ $0 }) else { return false }
+        guard let rect = popoverFrameLock.withLock({ $0 }) else { return true }
+        return rect.insetBy(dx: -padding, dy: -padding).contains(point)
+    }
+
     public var isVisible: Bool {
         visibleRefCount > 0
     }
 
     public var currentHeardPreview: String {
         bufferedHeardPreview
+    }
+
+    /// Authoritative popover open/close state update (immune to SwiftUI `.onDisappear` non-firing on reused NSPopover views).
+    public func setPopoverVisible(_ visible: Bool, cgFrame: CGRect? = nil) {
+        visibleRefCount = visible ? 1 : 0
+        Self.visibilityLock.withLock { $0 = visible }
+        Self.popoverFrameLock.withLock { $0 = visible ? cgFrame : nil }
+        if visible {
+            if lastHeardPreview != bufferedHeardPreview {
+                lastHeardPreview = bufferedHeardPreview
+            }
+        } else if micLevel != 0 {
+            micLevel = 0
+        }
     }
 
     public func retainVisibility() {
@@ -319,6 +345,7 @@ public final class PopoverMetricsState: ObservableObject {
         visibleRefCount = max(0, visibleRefCount - 1)
         if visibleRefCount == 0 {
             Self.visibilityLock.withLock { $0 = false }
+            Self.popoverFrameLock.withLock { $0 = nil }
             if micLevel != 0 {
                 micLevel = 0
             }
@@ -741,6 +768,17 @@ public final class AppState: ObservableObject {
         let snapshot = recentLog.joined(separator: "\n")
         Self.logWriteQueue.sync {
             Self.writeLogSnapshotToDisk(snapshot)
+        }
+    }
+
+    /// Clears the in-memory activity log and truncates `~/Library/Logs/Benson/events.log`.
+    public func clearLogs() {
+        logFlushTask?.cancel()
+        logFlushTask = nil
+        hasPendingLogFlush = false
+        recentLog.removeAll()
+        Self.logWriteQueue.async {
+            Self.writeLogSnapshotToDisk("")
         }
     }
 
