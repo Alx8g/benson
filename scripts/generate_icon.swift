@@ -2,12 +2,52 @@
 import AppKit
 import CoreGraphics
 import Foundation
+import ImageIO
 
-// Generates a crisp Apple-native macOS AppIcon.iconset (16..1024px) with zero text
-// (works cleanly under any future app name): deep obsidian squircle + luminous cyan/indigo core ring.
+// Packs a 1024x1024 artwork image into an authentic macOS squircle-masked AppIcon.icns (16..1024px @1x/@2x),
+// and optionally writes a 512x512 squircle PNG preview (e.g. docs/icon.png).
+// Usage: swift scripts/generate_icon.swift [sourceImagePath] [outputIcnsPath] [outputPreviewPngPath]
 
 let fm = FileManager.default
-let outPath = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "Resources/AppIcon.icns"
+let args = Array(CommandLine.arguments.dropFirst())
+let sourcePath: String?
+let outPath: String
+let previewPngPath: String?
+
+if args.count >= 3 {
+    sourcePath = args[0]
+    outPath = args[1]
+    previewPngPath = args[2]
+} else if args.count == 2 {
+    sourcePath = args[0]
+    outPath = args[1]
+    previewPngPath = nil
+} else if args.count == 1 {
+    if args[0].lowercased().hasSuffix(".icns") {
+        sourcePath = nil
+        outPath = args[0]
+    } else {
+        sourcePath = args[0]
+        outPath = "Resources/AppIcon.icns"
+    }
+    previewPngPath = nil
+} else {
+    sourcePath = nil
+    outPath = "Resources/AppIcon.icns"
+    previewPngPath = nil
+}
+
+let sourceImage: CGImage? = {
+    guard let p = sourcePath else { return nil }
+    let url = URL(fileURLWithPath: p)
+    guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+          let cg = CGImageSourceCreateImageAtIndex(src, 0, nil) else {
+        fputs("Failed to load image at \(p)\n", stderr)
+        exit(1)
+    }
+    return cg
+}()
+
 let outURL = URL(fileURLWithPath: outPath)
 try fm.createDirectory(at: outURL.deletingLastPathComponent(), withIntermediateDirectories: true)
 
@@ -26,99 +66,68 @@ func renderIcon(size: Int) -> Data {
 
     ctx.setAllowsAntialiasing(true)
     ctx.setShouldAntialias(true)
+    ctx.interpolationQuality = .high
 
-    // macOS Big Sur / Sequoia / Tahoe icon grid inset (~10% margin)
+    // Authentic macOS icon grid inset (~9.5% margin, 22.5% squircle radius)
     let inset = s * 0.095
     let rect = CGRect(x: inset, y: inset, width: s - inset * 2, height: s - inset * 2)
     let radius = rect.width * 0.225
     let bgPath = CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil)
 
-    // Subtle drop shadow
+    // Subtle macOS Dock drop shadow
     ctx.saveGState()
-    ctx.setShadow(offset: CGSize(width: 0, height: -s * 0.018), blur: s * 0.04, color: CGColor(red: 0, green: 0, blue: 0, alpha: 0.42))
+    ctx.setShadow(
+        offset: CGSize(width: 0, height: -s * 0.018),
+        blur: s * 0.038,
+        color: CGColor(red: 0, green: 0, blue: 0, alpha: 0.44)
+    )
     ctx.addPath(bgPath)
-    ctx.setFillColor(CGColor(red: 0.05, green: 0.06, blue: 0.09, alpha: 1))
+    ctx.setFillColor(CGColor(red: 0.04, green: 0.05, blue: 0.07, alpha: 1))
     ctx.fillPath()
     ctx.restoreGState()
 
-    // Clip to squircle for gradient & glow
+    // Clip to macOS squircle
     ctx.saveGState()
     ctx.addPath(bgPath)
     ctx.clip()
 
-    // Deep obsidian -> midnight indigo vertical gradient
-    let bgColors = [
-        CGColor(red: 0.04, green: 0.05, blue: 0.08, alpha: 1.0),
-        CGColor(red: 0.08, green: 0.10, blue: 0.16, alpha: 1.0),
-        CGColor(red: 0.12, green: 0.14, blue: 0.24, alpha: 1.0)
-    ] as CFArray
-    let bgGrad = CGGradient(colorsSpace: cs, colors: bgColors, locations: [0.0, 0.55, 1.0])!
-    ctx.drawLinearGradient(
-        bgGrad,
-        start: CGPoint(x: s * 0.5, y: rect.minY),
-        end: CGPoint(x: s * 0.5, y: rect.maxY),
-        options: []
-    )
+    if let img = sourceImage {
+        // Fill squircle cleanly with slight 4% center zoom so edges stay 100% bleed-free
+        let drawRect = rect.insetBy(dx: -rect.width * 0.02, dy: -rect.height * 0.02)
+        ctx.draw(img, in: drawRect)
+    } else {
+        // Clean obsidian + sky-blue orb fallback
+        let bgColors = [
+            CGColor(red: 0.04, green: 0.05, blue: 0.07, alpha: 1.0),
+            CGColor(red: 0.08, green: 0.10, blue: 0.14, alpha: 1.0)
+        ] as CFArray
+        let bgGrad = CGGradient(colorsSpace: cs, colors: bgColors, locations: [0.0, 1.0])!
+        ctx.drawLinearGradient(bgGrad, start: CGPoint(x: s * 0.5, y: rect.maxY), end: CGPoint(x: s * 0.5, y: rect.minY), options: [])
 
-    // Subtle radial ambient glow behind center ring
-    let center = CGPoint(x: s * 0.5, y: s * 0.5)
-    let glowColors = [
-        CGColor(red: 0.22, green: 0.72, blue: 1.0, alpha: 0.34),
-        CGColor(red: 0.48, green: 0.38, blue: 1.0, alpha: 0.14),
-        CGColor(red: 0.0, green: 0.0, blue: 0.0, alpha: 0.0)
-    ] as CFArray
-    let glowGrad = CGGradient(colorsSpace: cs, colors: glowColors, locations: [0.0, 0.48, 1.0])!
-    ctx.drawRadialGradient(glowGrad, startCenter: center, startRadius: 0, endCenter: center, endRadius: rect.width * 0.48, options: [])
+        let center = CGPoint(x: s * 0.5, y: s * 0.5)
+        let orbR = rect.width * 0.28
+        let orbColors = [
+            CGColor(red: 0.55, green: 0.86, blue: 1.0, alpha: 1.0),
+            CGColor(red: 0.14, green: 0.54, blue: 0.98, alpha: 1.0)
+        ] as CFArray
+        let orbGrad = CGGradient(colorsSpace: cs, colors: orbColors, locations: [0.0, 1.0])!
+        ctx.saveGState()
+        ctx.addEllipse(in: CGRect(x: center.x - orbR, y: center.y - orbR, width: orbR * 2, height: orbR * 2))
+        ctx.clip()
+        ctx.drawRadialGradient(
+            orbGrad,
+            startCenter: CGPoint(x: center.x - orbR * 0.28, y: center.y + orbR * 0.28),
+            startRadius: 0,
+            endCenter: center,
+            endRadius: orbR * 1.15,
+            options: []
+        )
+        ctx.restoreGState()
+    }
 
-    // Outer thin precision orbital ring
-    let outerR = rect.width * 0.31
-    ctx.setStrokeColor(CGColor(red: 0.45, green: 0.80, blue: 1.0, alpha: 0.25))
-    ctx.setLineWidth(max(1.0, s * 0.012))
-    ctx.addArc(center: center, radius: outerR, startAngle: 0, endAngle: .pi * 2, clockwise: false)
-    ctx.strokePath()
-
-    // Main luminous gradient ring (cyan -> electric blue -> violet)
-    let ringR = rect.width * 0.245
-    let ringWidth = max(1.8, s * 0.056)
-    ctx.saveGState()
-    ctx.setLineCap(.round)
-    ctx.setLineWidth(ringWidth)
-    let ringPath = CGMutablePath()
-    ringPath.addArc(center: center, radius: ringR, startAngle: 0, endAngle: .pi * 2, clockwise: false)
-    let strokedRing = ringPath.copy(strokingWithWidth: ringWidth, lineCap: .round, lineJoin: .round, miterLimit: 2)
-    ctx.addPath(strokedRing)
-    ctx.clip()
-
-    let ringColors = [
-        CGColor(red: 0.22, green: 0.88, blue: 1.0, alpha: 1.0),
-        CGColor(red: 0.35, green: 0.56, blue: 1.0, alpha: 1.0),
-        CGColor(red: 0.68, green: 0.42, blue: 1.0, alpha: 1.0)
-    ] as CFArray
-    let ringGrad = CGGradient(colorsSpace: cs, colors: ringColors, locations: [0.0, 0.5, 1.0])!
-    ctx.drawLinearGradient(
-        ringGrad,
-        start: CGPoint(x: center.x - ringR, y: center.y + ringR),
-        end: CGPoint(x: center.x + ringR, y: center.y - ringR),
-        options: []
-    )
-    ctx.restoreGState()
-
-    // Inner bright core pulse dot (crisp even at 16x16 in System Settings -> Accessibility)
-    let dotR = rect.width * 0.088
-    let dotColors = [
-        CGColor(red: 0.94, green: 0.99, blue: 1.0, alpha: 1.0),
-        CGColor(red: 0.34, green: 0.82, blue: 1.0, alpha: 1.0)
-    ] as CFArray
-    let dotGrad = CGGradient(colorsSpace: cs, colors: dotColors, locations: [0.0, 1.0])!
-    ctx.saveGState()
-    ctx.addEllipse(in: CGRect(x: center.x - dotR, y: center.y - dotR, width: dotR * 2, height: dotR * 2))
-    ctx.clip()
-    ctx.drawRadialGradient(dotGrad, startCenter: CGPoint(x: center.x - dotR * 0.2, y: center.y + dotR * 0.2), startRadius: 0, endCenter: center, endRadius: dotR * 1.15, options: [])
-    ctx.restoreGState()
-
-    // Crisp Apple glass top hairline highlight inside squircle
+    // Crisp Apple glass inner rim highlight
     ctx.setStrokeColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.16))
-    ctx.setLineWidth(max(1.0, s * 0.010))
+    ctx.setLineWidth(max(1.0, s * 0.009))
     ctx.addPath(bgPath)
     ctx.strokePath()
 
@@ -132,7 +141,7 @@ func renderIcon(size: Int) -> Data {
     return data as Data
 }
 
-// Write standard macOS .icns container directly (raw PNG chunks: 16..1024px @1x/@2x)
+// Standard macOS .icns container (raw PNG chunks: 16..1024px @1x/@2x)
 let chunks: [(String, Int)] = [
     ("icp4", 16),
     ("icp5", 32),
@@ -164,3 +173,11 @@ icns.append(body)
 
 try icns.write(to: outURL, options: .atomic)
 print("Generated \(outURL.path) (\(icns.count) bytes)")
+
+if let pngPath = previewPngPath {
+    let pngURL = URL(fileURLWithPath: pngPath)
+    try fm.createDirectory(at: pngURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+    let previewPNG = renderIcon(size: 512)
+    try previewPNG.write(to: pngURL, options: .atomic)
+    print("Generated \(pngURL.path) (\(previewPNG.count) bytes)")
+}

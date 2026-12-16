@@ -1,13 +1,22 @@
-# Benson
+<p align="center">
+  <img src="docs/icon.png" width="96" height="96" alt="Benson app icon" />
+</p>
 
-A native macOS (Apple Silicon, macOS 14+) voice and vision desktop agent built in Swift 6.
+<h1 align="center">Benson</h1>
 
-Benson watches your screen when needed, listens locally with zero voice API fees, and controls your Mac using your own API keys (BYOK).
+<p align="center">
+  A native macOS (Apple Silicon, macOS 14+) voice and vision desktop agent built in Swift 6.<br/>
+  Watches your screen when needed, listens 100% locally ($0 voice API fees), and controls your Mac with your own API keys (BYOK).
+</p>
+
+<p align="center">
+  <img src="docs/hud-states.png" width="560" alt="Benson Listening, Thinking, and Working status pills" />
+</p>
 
 ## Features
 
-- **Hands-free voice control:** Native offline speech recognition (**Earlybird-29M** + optional **Parakeet Ultra** on the Apple Neural Engine). Say your wake word once to start a session, keep talking naturally, or redirect Benson mid-task.
-- **Fast & low cost (BYOK):** Uses **Anthropic Claude Haiku 5.5** *(Recommended)* or **OpenAI GPT-6.1 Luna**, with optional local/custom endpoints (**Ollama**, **LM Studio**, **MLX**, **OpenRouter**) under Advanced.
+- **Fast & low cost (BYOK):** Often faster than Skydive on common tasks, and at parity across most everyday desktop workflows (outside real-time games). Runs best with **Anthropic Claude Haiku 5.5** *(Recommended)* or **OpenAI GPT-6.1 Luna**, with optional local/custom endpoints (**Ollama**, **LM Studio**, **MLX**, **OpenRouter**) under Advanced.
+- **Hands-free local voice ($0):** Native offline speech recognition (**Earlybird-29M** + optional **Parakeet Ultra** on the Apple Neural Engine). Say your wake word once to start a session, keep talking naturally, or redirect Benson mid-task.
 - **Instant local commands ($0):** Open and close apps or websites (reusing existing browser windows/tabs), live voice scrolling, live dictation, YouTube seeking, window tiling, screen recording, and multi-step undo.
 - **Native macOS UI:** Floating status pill (hidden from Benson's own screenshots), adaptive light/dark reply cards, on-screen annotations, interactive step-by-step guides, and an `Option + Space` Notch Command Bar.
 - **Private & secure by default:**
