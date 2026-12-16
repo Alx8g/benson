@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import QuartzCore
 import SwiftUI
 
 /// Non-activating floating panel that accepts clicks ONLY on the compact Skydive-style
@@ -97,16 +98,18 @@ public final class StatusPillController {
     }
 
     /// Briefly yields the floating Status Pill panel during a hit-test / click / drag targeting the top-center
-    /// area (such as X/YouTube Search bars or browser tab close buttons) so it NEVER blocks clicks or trips SafetyGate!
+    /// area (such as Brave/X/YouTube URL & Search bars or browser tab close buttons) so it NEVER blocks clicks or trips SafetyGate!
     public func withTemporaryDodge<T>(for point: CGPoint, _ body: @MainActor () async -> T) async -> T {
         guard AppState.shared.pendingConfirmation == nil,
-              overlapsGlobalPoint(point, padding: 20),
+              overlapsGlobalPoint(point, padding: 36),
               let panel, panel.isVisible else {
             return await body()
         }
         isTemporarilyDodged = true
         panel.ignoresMouseEvents = true
         panel.orderOut(nil)
+        CATransaction.flush()
+        try? await Task.sleep(nanoseconds: 25_000_000)
         defer {
             self.isTemporarilyDodged = false
             panel.ignoresMouseEvents = false

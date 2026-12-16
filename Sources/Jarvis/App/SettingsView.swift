@@ -43,6 +43,7 @@ public struct SettingsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 headerRow
+                sessionBar
                 apiCard
                 voiceAndPrivacyCard
                 permissionsAndTestCard
@@ -169,6 +170,68 @@ public struct SettingsView: View {
         case .confirming: return .orange
         case .error: return .red
         }
+    }
+
+    // MARK: - Session Quick Bar
+
+    private var sessionBar: some View {
+        let turns = max(1, appState.sessionTurnCount / 2)
+        let hasHistory = appState.sessionTurnCount > 0
+        return HStack(spacing: 8) {
+            Image(systemName: hasHistory ? "bubble.left.and.bubble.right.fill" : "sparkles")
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(hasHistory ? Color.accentColor : Color.secondary)
+
+            Text(hasHistory
+                 ? "Session active · \(turns) \(turns == 1 ? "turn" : "turns")"
+                 : "Fresh session ready")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(hasHistory ? Color.primary : Color.secondary)
+                .lineLimit(1)
+
+            Spacer()
+
+            if !appState.drawings.isEmpty {
+                Button {
+                    appState.clearDrawings()
+                } label: {
+                    Label("Clear Drawings", systemImage: "eraser")
+                        .font(.caption.weight(.medium))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Clear on-screen drawings")
+            }
+
+            if hasHistory {
+                Button {
+                    JarvisOrchestrator.shared.clearSession(showConfirmation: true)
+                } label: {
+                    Label("New Session", systemImage: "arrow.counterclockwise")
+                        .font(.caption.weight(.semibold))
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .help("Clear conversation context and start fresh (or say \"new session\")")
+            } else {
+                Button {
+                    JarvisOrchestrator.shared.clearSession(showConfirmation: true)
+                } label: {
+                    Label("New Session", systemImage: "arrow.counterclockwise")
+                        .font(.caption.weight(.semibold))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Clear conversation context and start fresh (or say \"new session\")")
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.7)
+        )
     }
 
     // MARK: - API Keys (BYOK)
@@ -544,16 +607,6 @@ public struct SettingsView: View {
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                 Spacer()
-                Button("New Session") {
-                    JarvisOrchestrator.shared.clearSession(showConfirmation: true)
-                }
-                .controlSize(.mini)
-                if !appState.drawings.isEmpty {
-                    Button("Clear Drawings") {
-                        appState.clearDrawings()
-                    }
-                    .controlSize(.mini)
-                }
             }
         }
     }

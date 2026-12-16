@@ -175,7 +175,7 @@ public final class SafetyGate {
         if uiOps.contains(action.op) {
             if PrivacyAppPolicy.isSystemSecurityOrSelf(bundleID: effectiveBundle) {
                 return SafetyRisk(
-                    reason: "Blocked interacting with Jarvis settings or macOS security dialog",
+                    reason: "Blocked interacting with Benson settings or macOS security dialog",
                     summary: "Blocked protected UI target",
                     preview: effectiveBundle,
                     hardBlocked: true
@@ -201,7 +201,7 @@ public final class SafetyGate {
             let norm = normalizeForInspection(raw)
             if hardBlockedCredentialPatterns.contains(where: { norm.contains($0) }) {
                 return SafetyRisk(
-                    reason: "Blocked attempt to access Keychain, credentials, or Jarvis settings",
+                    reason: "Blocked attempt to access Keychain, credentials, or Benson settings",
                     summary: "Blocked credential AppleScript",
                     preview: String(raw.prefix(120)),
                     hardBlocked: true

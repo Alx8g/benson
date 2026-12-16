@@ -2,6 +2,12 @@ import AppKit
 import Combine
 import SwiftUI
 
+/// Fully non-activating, click-through overlay panel so Benson's transparent HUD canvas never steals focus.
+private final class HUDPassthroughPanel: NSPanel {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+}
+
 /// Skydive-inspired click-through transparent desktop overlay (multi-monitor aware):
 /// - Pure-black rounded Skydive reply card with smooth typewriter reveal (~200 chars/sec)
 /// - Organic thin Apple-Pencil-style hand-drawn vector annotations & pure-black callout chips
@@ -97,7 +103,7 @@ public final class HUDOverlayController {
         }
 
         for (idx, screen) in screens.enumerated() {
-            let panel = NSPanel(
+            let panel = HUDPassthroughPanel(
                 contentRect: screen.frame,
                 styleMask: [.borderless, .nonactivatingPanel],
                 backing: .buffered,
@@ -109,6 +115,7 @@ public final class HUDOverlayController {
             panel.isOpaque = false
             panel.hasShadow = false
             panel.ignoresMouseEvents = true
+            panel.setAccessibilityElement(false)
             panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
             panel.isReleasedWhenClosed = false
 

@@ -594,16 +594,38 @@ public final class AccessibilityEngine: @unchecked Sendable {
               let el else {
             return nil
         }
-        AXUIElementSetMessagingTimeout(el, 0.15)
+        var resolvedEl = el
         var pid: pid_t = 0
-        AXUIElementGetPid(el, &pid)
+        AXUIElementGetPid(resolvedEl, &pid)
+
+        // If AX hit-testing lands on Benson's own transient floating HUD/Status Pill while our Settings
+        // popover is CLOSED and another app (e.g. Brave's URL bar) is frontmost, pierce through to the
+        // real frontmost app so SafetyGate inspects the true target instead of false-blocking our own HUD!
+        if pid == getpid(),
+           !PopoverMetricsState.isVisibleForAudioTap,
+           let front = NSWorkspace.shared.frontmostApplication,
+           front.processIdentifier != getpid() {
+            let frontPID = front.processIdentifier
+            let frontAppEl = AXUIElementCreateApplication(frontPID)
+            AXUIElementSetMessagingTimeout(frontAppEl, 0.15)
+            var underEl: AXUIElement?
+            if AXUIElementCopyElementAtPosition(frontAppEl, Float(globalPoint.x), Float(globalPoint.y), &underEl) == .success,
+               let underEl {
+                resolvedEl = underEl
+                pid = frontPID
+            } else {
+                return (front.localizedName ?? "", front.bundleIdentifier ?? "", "", "", frontPID, nil)
+            }
+        }
+
+        AXUIElementSetMessagingTimeout(resolvedEl, 0.15)
         let runningApp = NSRunningApplication(processIdentifier: pid)
         let appName = runningApp?.localizedName ?? ""
         let bundleID = runningApp?.bundleIdentifier ?? ""
-        let attrs = multiAttrs(el, AXStaticAttrs.shared.hitTestAttrs, count: AXStaticAttrs.shared.hitTestCount)
+        let attrs = multiAttrs(resolvedEl, AXStaticAttrs.shared.hitTestAttrs, count: AXStaticAttrs.shared.hitTestCount)
         let role = attrs[0] as? String ?? ""
         let title = Self.firstNonEmptyStrings(attrs[1], attrs[2], attrs[3], attrs[4]) ?? ""
-        let frame = frameAttr(el)
+        let frame = frameAttr(resolvedEl)
         return (appName, bundleID, title, role, pid, frame)
     }
 
@@ -823,8 +845,25 @@ public final class AccessibilityEngine: @unchecked Sendable {
         AXUIElementSetMessagingTimeout(sysWide, 0.15)
         var el: AXUIElement?
         guard AXUIElementCopyElementAtPosition(sysWide, Float(globalPoint.x), Float(globalPoint.y), &el) == .success,
-              let hitEl = el else {
+              var hitEl = el else {
             return (false, "No AX element at point")
+        }
+        var hitPID: pid_t = 0
+        AXUIElementGetPid(hitEl, &hitPID)
+        if hitPID == getpid() {
+            guard !PopoverMetricsState.isVisibleForAudioTap,
+                  let front = NSWorkspace.shared.frontmostApplication,
+                  front.processIdentifier != getpid() else {
+                return (false, "Blocked background AXPress on Benson UI")
+            }
+            let frontAppEl = AXUIElementCreateApplication(front.processIdentifier)
+            AXUIElementSetMessagingTimeout(frontAppEl, 0.15)
+            var underEl: AXUIElement?
+            guard AXUIElementCopyElementAtPosition(frontAppEl, Float(globalPoint.x), Float(globalPoint.y), &underEl) == .success,
+                  let underEl else {
+                return (false, "No underlying AX element under overlay")
+            }
+            hitEl = underEl
         }
 
         let positionalOrTextRoles: Set<String> = [
