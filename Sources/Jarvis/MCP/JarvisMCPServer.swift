@@ -1,0 +1,597 @@
+import AppKit
+import CoreGraphics
+import Foundation
+
+/// Zero-dependency native Swift MCP (Model Context Protocol, 2024-11-05) stdio server.
+/// Launch via `Jarvis.app/Contents/MacOS/Jarvis --mcp` from Claude Code, Cursor, Codex, or Antigravity
+/// to give any coding agent safe, Privacy-Shield-protected native macOS eyes & hands.
+public enum JarvisMCPServer {
+    public static let protocolVersion = "2024-11-05"
+    public static let serverName = "benson-macos"
+    public static let serverVersion = "0.5.0"
+
+    /// Blocking stdio JSON-RPC 2.0 loop (called from `JarvisEntry.main()` when `--mcp` is passed).
+    public static func runStdioBlocking() {
+        let stdinHandle = FileHandle.standardInput
+        let stdoutHandle = FileHandle.standardOutput
+        var buffer = Data()
+
+        while true {
+            let chunk = stdinHandle.availableData
+            if chunk.isEmpty { break }
+            buffer.append(chunk)
+
+            while let newlineIdx = buffer.firstIndex(of: 0x0A) {
+                let lineData = Data(buffer[..<newlineIdx])
+                buffer.removeSubrange(...newlineIdx)
+                let trimmed = String(decoding: lineData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty, let reqData = trimmed.data(using: .utf8) else { continue }
+
+                let responseBox = SyncResponseBox()
+                let sema = DispatchSemaphore(value: 0)
+                Task {
+                    let reply = await handleJSONRPCRequest(reqData)
+                    responseBox.set(reply)
+                    sema.signal()
+                }
+                sema.wait()
+
+                if var reply = responseBox.get() {
+                    reply.append(0x0A)
+                    stdoutHandle.write(reply)
+                }
+            }
+        }
+    }
+
+    /// Generate a ready-to-paste MCP server JSON config pointing to this signed Benson binary.
+    public static func mcpConfigSnippet(executablePath: String? = Bundle.main.executablePath) -> String {
+        let path = executablePath ?? "/Applications/Benson.app/Contents/MacOS/Benson"
+        let obj: [String: Any] = [
+            "mcpServers": [
+                "benson": [
+                    "command": path,
+                    "args": ["--mcp"]
+                ]
+            ]
+        ]
+        if let data = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]),
+           let json = String(data: data, encoding: .utf8) {
+            return json
+        }
+        return "{}"
+    }
+
+    /// Pure async JSON-RPC 2.0 request dispatcher (directly unit-testable).
+    public static func handleJSONRPCRequest(_ data: Data) async -> Data? {
+        guard let req = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let method = req["method"] as? String else {
+            return encodeJSONRPCError(id: NSNull(), code: -32700, message: "Parse error")
+        }
+
+        let id = req["id"]
+        let params = req["params"] as? [String: Any] ?? [:]
+
+        // JSON-RPC notifications (no `id`) receive no response.
+        if id == nil {
+            return nil
+        }
+        let reqID = id!
+
+        switch method {
+        case "initialize":
+            let emptyToolsCap: [String: Any] = [:]
+            let result: [String: Any] = [
+                "protocolVersion": protocolVersion,
+                "capabilities": [
+                    "tools": emptyToolsCap
+                ],
+                "serverInfo": [
+                    "name": serverName,
+                    "version": serverVersion
+                ]
+            ]
+            return encodeJSONRPCResult(id: reqID, result: result)
+
+        case "ping":
+            let empty: [String: Any] = [:]
+            return encodeJSONRPCResult(id: reqID, result: empty)
+
+        case "tools/list":
+            return encodeJSONRPCResult(id: reqID, result: ["tools": toolDefinitions])
+
+        case "tools/call":
+            guard let toolName = params["name"] as? String else {
+                return encodeJSONRPCError(id: reqID, code: -32602, message: "Missing tool name")
+            }
+            let args = params["arguments"] as? [String: Any] ?? [:]
+            let toolResult = await executeTool(name: toolName, args: args)
+            return encodeJSONRPCResult(id: reqID, result: toolResult)
+
+        default:
+            return encodeJSONRPCError(id: reqID, code: -32601, message: "Method not found: \(method)")
+        }
+    }
+
+    // MARK: - Tool Execution (Protected by Privacy Shield + SafetyGate)
+
+    private static func privacySettings() -> (enabled: Bool, excludedApps: Set<String>, defaultBackground: Bool) {
+        let d = UserDefaults.standard
+        let enabled = d.object(forKey: "jarvis.enablePrivacyShield") as? Bool ?? true
+        let rawApps = d.string(forKey: "jarvis.excludedPrivacyApps") ?? "1Password, Passwords, Keychain Access, Bitwarden, Signal"
+        let excluded = enabled
+            ? Set(rawApps.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty })
+            : Set<String>()
+        let bg = d.object(forKey: "jarvis.backgroundMode") as? Bool ?? false
+        return (enabled, excluded, bg)
+    }
+
+    private static func executeTool(name: String, args: [String: Any]) async -> [String: Any] {
+        let prefs = privacySettings()
+
+        switch name {
+        case "jarvis_desktop_context":
+            let maxEl = min(max((args["max_elements"] as? NSNumber)?.intValue ?? 60, 5), 120)
+            let snap = AccessibilityEngine.shared.captureFrontmostSnapshot(maxElements: maxEl, excludedAppNames: prefs.excludedApps)
+            let cursor = InputInjector.shared.currentMouseLocation()
+            let text = "Cursor: (\(Int(cursor.x)), \(Int(cursor.y)))\n" + snap.compactPromptSummary(redactSecrets: prefs.enabled)
+            return textContent(text)
+
+        case "jarvis_screenshot":
+            let cropWindow = (args["active_window_only"] as? Bool) ?? false
+            let snap = AccessibilityEngine.shared.captureFrontmostSnapshot(maxElements: 20, excludedAppNames: prefs.excludedApps)
+            let cursor = InputInjector.shared.currentMouseLocation()
+            do {
+                let frame = try await ScreenVisionEngine.shared.captureActiveContext(
+                    preferActiveWindow: cropWindow,
+                    frontmostPID: snap.pid,
+                    cursorGlobalPoint: cursor,
+                    privacyShieldEnabled: prefs.enabled,
+                    excludedAppNames: prefs.excludedApps,
+                    secureFieldGlobalRects: snap.secureFieldRects,
+                    maxWidth: 1440,
+                    jpegQuality: 0.78
+                )
+                let meta = "Captured \(Int(frame.encodedSize.width))x\(Int(frame.encodedSize.height)) px "
+                    + "(logical origin=(\(Int(frame.logicalBounds.origin.x)),\(Int(frame.logicalBounds.origin.y))) "
+                    + "size=\(Int(frame.logicalBounds.width))x\(Int(frame.logicalBounds.height)), redacted=\(frame.redactedCount))"
+                return [
+                    "content": [
+                        ["type": "text", "text": meta],
+                        ["type": "image", "data": frame.jpegData.base64EncodedString(), "mimeType": "image/jpeg"]
+                    ]
+                ]
+            } catch {
+                return textContent("Screenshot failed: \(error.localizedDescription)", isError: true)
+            }
+
+        case "jarvis_click":
+            let bg = (args["background"] as? Bool) ?? prefs.defaultBackground
+            let rightClick = (args["right_click"] as? Bool) ?? false
+            let doubleClick = (args["double_click"] as? Bool) ?? false
+            let front = NSWorkspace.shared.frontmostApplication
+            let frontName = front?.localizedName ?? ""
+            let frontBundle = front?.bundleIdentifier ?? ""
+
+            // 1. AX element ID press
+            if let axID = (args["ax_id"] as? NSNumber)?.intValue {
+                let nodeTitle = AccessibilityEngine.shared.cachedNode(id: axID)?.title ?? ""
+                let step = ActionStep(
+                    op: "ax_press", id: axID, x: nil, y: nil, end_x: nil, end_y: nil,
+                    dx: nil, dy: nil, text: nil, key: nil, keys: nil, target: nil,
+                    url: nil, query: nil, script: nil, command: nil, ms: nil, label: nodeTitle
+                )
+                if let risk = SafetyGate.evaluateRisk(
+                    for: step,
+                    frontmostApp: frontName,
+                    frontmostBundleID: frontBundle,
+                    targetElementTitle: nodeTitle,
+                    excludedAppNames: prefs.excludedApps
+                ) {
+                    return textContent("Blocked by Jarvis SafetyGate: \(risk.reason)", isError: true)
+                }
+                let res = AccessibilityEngine.shared.press(id: axID, backgroundOnly: bg)
+                return textContent(res.detail, isError: !res.ok)
+            }
+
+            // 2. Text / visual icon click (OCR -> Jev Box fallback if Jev key is saved)
+            if let target = args["text"] as? String, !target.isEmpty {
+                let step = ActionStep(
+                    op: "ocr_click", id: nil, x: nil, y: nil, end_x: nil, end_y: nil,
+                    dx: nil, dy: nil, text: nil, key: nil, keys: nil, target: target,
+                    url: nil, query: nil, script: nil, command: nil, ms: nil, label: target
+                )
+                if let risk = SafetyGate.evaluateRisk(
+                    for: step,
+                    frontmostApp: frontName,
+                    frontmostBundleID: frontBundle,
+                    excludedAppNames: prefs.excludedApps
+                ) {
+                    return textContent("Blocked by Jarvis SafetyGate: \(risk.reason)", isError: true)
+                }
+                let cursor = InputInjector.shared.currentMouseLocation()
+                var hitPoint: CGPoint? = nil
+                if let hit = try? await ScreenVisionEngine.shared.findTextOnScreen(
+                    target,
+                    nearPoint: cursor,
+                    privacyShieldEnabled: prefs.enabled,
+                    excludedAppNames: prefs.excludedApps
+                ) {
+                    hitPoint = hit.center
+                } else if let jevKey = KeychainStore.load(.jev),
+                          let frame = try? await ScreenVisionEngine.shared.captureActiveContext(
+                              preferActiveWindow: false,
+                              cursorGlobalPoint: cursor,
+                              privacyShieldEnabled: prefs.enabled,
+                              excludedAppNames: prefs.excludedApps
+                          ),
+                          let box = await JevClient.shared.locateUIElementBox(targetDescription: target, jpegData: frame.jpegData, apiKey: jevKey) {
+                    let imgPt = CGPoint(
+                        x: box.normalizedCenter.x * frame.encodedSize.width,
+                        y: box.normalizedCenter.y * frame.encodedSize.height
+                    )
+                    hitPoint = frame.toLogicalPoint(imageX: Double(imgPt.x), imageY: Double(imgPt.y))
+                }
+                guard let pt = hitPoint else {
+                    return textContent("Could not locate '\(target)' on screen", isError: true)
+                }
+                return performSafeClick(at: pt, background: bg, clickCount: doubleClick ? 2 : 1, rightButton: rightClick, prefs: prefs)
+            }
+
+            // 3. Coordinate click (global logical macOS top-left coordinates)
+            if let x = (args["x"] as? NSNumber)?.doubleValue,
+               let y = (args["y"] as? NSNumber)?.doubleValue,
+               x.isFinite, y.isFinite {
+                return performSafeClick(
+                    at: CGPoint(x: x, y: y),
+                    background: bg,
+                    clickCount: doubleClick ? 2 : 1,
+                    rightButton: rightClick,
+                    prefs: prefs
+                )
+            }
+
+            return textContent("Provide `ax_id`, `text`, or numeric `x` and `y`", isError: true)
+
+        case "jarvis_type":
+            guard let text = args["text"] as? String, !text.isEmpty else {
+                return textContent("Missing `text`", isError: true)
+            }
+            if InputInjector.shared.isSecureInputActive() {
+                return textContent("Blocked: macOS Secure Event Input (password field) is active", isError: true)
+            }
+            let front = NSWorkspace.shared.frontmostApplication
+            let step = ActionStep(
+                op: "type_text", id: nil, x: nil, y: nil, end_x: nil, end_y: nil,
+                dx: nil, dy: nil, text: text, key: nil, keys: nil, target: nil,
+                url: nil, query: nil, script: nil, command: nil, ms: nil, label: nil
+            )
+            if let risk = SafetyGate.evaluateRisk(
+                for: step,
+                frontmostApp: front?.localizedName ?? "",
+                frontmostBundleID: front?.bundleIdentifier ?? "",
+                excludedAppNames: prefs.excludedApps,
+                webTainted: true
+            ) {
+                return textContent("Blocked by Jarvis SafetyGate: \(risk.reason)", isError: true)
+            }
+            InputInjector.shared.typeText(text)
+            return textContent("Typed \(text.count) chars")
+
+        case "jarvis_hotkey":
+            let keys = (args["keys"] as? [String]) ?? (args["key"] as? String).map { [$0] } ?? []
+            guard !keys.isEmpty else { return textContent("Missing `keys` or `key`", isError: true) }
+            let front = NSWorkspace.shared.frontmostApplication
+            let step = ActionStep(
+                op: "hotkey", id: nil, x: nil, y: nil, end_x: nil, end_y: nil,
+                dx: nil, dy: nil, text: nil, key: nil, keys: keys, target: nil,
+                url: nil, query: nil, script: nil, command: nil, ms: nil, label: nil
+            )
+            if let risk = SafetyGate.evaluateRisk(
+                for: step,
+                frontmostApp: front?.localizedName ?? "",
+                frontmostBundleID: front?.bundleIdentifier ?? "",
+                excludedAppNames: prefs.excludedApps,
+                webTainted: true
+            ) {
+                return textContent("Blocked by Jarvis SafetyGate: \(risk.reason)", isError: true)
+            }
+            let ok = InputInjector.shared.pressHotkey(keys)
+            return textContent(ok ? "Pressed \(keys.joined(separator: "+"))" : "Unknown key in \(keys)", isError: !ok)
+
+        case "jarvis_scroll":
+            let dy = Int32((args["dy"] as? NSNumber)?.intValue ?? -6)
+            let dx = Int32((args["dx"] as? NSNumber)?.intValue ?? 0)
+            let pt: CGPoint? = {
+                guard let x = (args["x"] as? NSNumber)?.doubleValue,
+                      let y = (args["y"] as? NSNumber)?.doubleValue,
+                      x.isFinite, y.isFinite else { return nil }
+                return CGPoint(x: x, y: y)
+            }()
+            if let pt, let hit = AccessibilityEngine.shared.hitTestElement(at: pt),
+               (PrivacyAppPolicy.isSystemSecurityOrSelf(bundleID: hit.bundleID)
+                || (prefs.enabled && PrivacyAppPolicy.isPrivacyBlocked(appName: hit.appName, bundleID: hit.bundleID, userExcludedApps: prefs.excludedApps))) {
+                return textContent("Blocked scroll inside protected or Privacy Shield window", isError: true)
+            } else if pt == nil, let front = NSWorkspace.shared.frontmostApplication {
+                let bid = front.bundleIdentifier ?? ""
+                let name = front.localizedName ?? ""
+                if PrivacyAppPolicy.isSystemSecurityOrSelf(bundleID: bid)
+                    || (prefs.enabled && PrivacyAppPolicy.isPrivacyBlocked(appName: name, bundleID: bid, userExcludedApps: prefs.excludedApps)) {
+                    return textContent("Blocked scroll inside protected or Privacy Shield app", isError: true)
+                }
+            }
+            InputInjector.shared.scroll(deltaY: dy, deltaX: dx, at: pt)
+            return textContent("Scrolled (dx=\(dx), dy=\(dy))")
+
+        case "jarvis_open_app":
+            guard let app = args["app"] as? String, !app.isEmpty else {
+                return textContent("Missing `app`", isError: true)
+            }
+            let step = ActionStep(
+                op: "open_app", id: nil, x: nil, y: nil, end_x: nil, end_y: nil,
+                dx: nil, dy: nil, text: nil, key: nil, keys: nil, target: app,
+                url: nil, query: nil, script: nil, command: nil, ms: nil, label: nil
+            )
+            if let risk = SafetyGate.evaluateRisk(for: step, excludedAppNames: prefs.excludedApps, webTainted: true) {
+                return textContent("Blocked by Jarvis SafetyGate: \(risk.reason)", isError: true)
+            }
+            let r = await SystemToolsEngine.shared.openApp(app, excludedAppNames: prefs.excludedApps)
+            return textContent(r.output, isError: !r.ok)
+
+        case "jarvis_open_url":
+            guard let url = args["url"] as? String, !url.isEmpty else {
+                return textContent("Missing `url`", isError: true)
+            }
+            if PrivacyRedactor.containsSecret(url) {
+                return textContent("Blocked: URL contains a detected secret", isError: true)
+            }
+            let step = ActionStep(
+                op: "open_url", id: nil, x: nil, y: nil, end_x: nil, end_y: nil,
+                dx: nil, dy: nil, text: nil, key: nil, keys: nil, target: nil,
+                url: url, query: nil, script: nil, command: nil, ms: nil, label: nil
+            )
+            if let risk = SafetyGate.evaluateRisk(for: step, excludedAppNames: prefs.excludedApps, webTainted: true) {
+                return textContent("Blocked by Benson SafetyGate: \(risk.reason)", isError: true)
+            }
+            let bg = (args["background"] as? Bool) ?? prefs.defaultBackground
+            let r = await SystemToolsEngine.shared.openURL(url, allowTabReuse: true, activateBrowser: !bg)
+            return textContent(r.output, isError: !r.ok)
+
+        case "jarvis_web_search":
+            guard let query = args["query"] as? String, !query.isEmpty else {
+                return textContent("Missing `query`", isError: true)
+            }
+            if PrivacyRedactor.containsSecret(query) {
+                return textContent("Blocked: query contains a detected secret", isError: true)
+            }
+            let r = await WebSearchEngine.shared.search(query)
+            let out = prefs.enabled ? PrivacyRedactor.redactText(r.output) : r.output
+            return textContent(out, isError: !r.ok)
+
+        case "jarvis_fetch_url":
+            guard let url = args["url"] as? String, !url.isEmpty else {
+                return textContent("Missing `url`", isError: true)
+            }
+            if PrivacyRedactor.containsSecret(url) {
+                return textContent("Blocked: URL contains a detected secret", isError: true)
+            }
+            let r = await WebSearchEngine.shared.fetchURL(url)
+            let out = prefs.enabled ? PrivacyRedactor.redactText(r.output) : r.output
+            return textContent(out, isError: !r.ok)
+
+        default:
+            return textContent("Unknown tool: \(name)", isError: true)
+        }
+    }
+
+    private static func performSafeClick(
+        at pt: CGPoint,
+        background: Bool,
+        clickCount: Int,
+        rightButton: Bool,
+        prefs: (enabled: Bool, excludedApps: Set<String>, defaultBackground: Bool)
+    ) -> [String: Any] {
+        let hit = AccessibilityEngine.shared.hitTestElement(at: pt)
+        let front = NSWorkspace.shared.frontmostApplication
+        let step = ActionStep(
+            op: rightButton ? "right_click" : (clickCount == 2 ? "double_click" : "click"),
+            id: nil, x: Double(pt.x), y: Double(pt.y), end_x: nil, end_y: nil,
+            dx: nil, dy: nil, text: nil, key: nil, keys: nil, target: nil,
+            url: nil, query: nil, script: nil, command: nil, ms: nil, label: hit?.title
+        )
+        if let risk = SafetyGate.evaluateRisk(
+            for: step,
+            frontmostApp: front?.localizedName ?? "",
+            frontmostBundleID: front?.bundleIdentifier ?? "",
+            targetElementTitle: hit?.title ?? "",
+            targetAppName: hit?.appName ?? "",
+            targetBundleID: hit?.bundleID ?? "",
+            excludedAppNames: prefs.excludedApps
+        ) {
+            return textContent("Blocked by Jarvis SafetyGate: \(risk.reason)", isError: true)
+        }
+
+        if background && !rightButton && clickCount == 1 {
+            let axRes = AccessibilityEngine.shared.backgroundPress(at: pt)
+            if axRes.ok {
+                return textContent(axRes.detail)
+            }
+            InputInjector.shared.clickPreservingCursor(at: pt, clickCount: 1, rightButton: false)
+            return textContent("Background clicked (\(Int(pt.x)),\(Int(pt.y))) and restored cursor")
+        }
+
+        InputInjector.shared.click(at: pt, clickCount: clickCount, rightButton: rightButton)
+        return textContent("Clicked (\(Int(pt.x)),\(Int(pt.y)))")
+    }
+
+    // MARK: - Tool Schema Registry
+
+    private static var toolDefinitions: [[String: Any]] {
+        [
+            [
+                "name": "jarvis_desktop_context",
+                "description": "Read the frontmost macOS window metadata, live cursor position, and Privacy-Shield-redacted Accessibility tree.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "max_elements": ["type": "integer", "description": "Max AX elements to return (default 60)."]
+                    ]
+                ]
+            ],
+            [
+                "name": "jarvis_screenshot",
+                "description": "Capture the active display (or focused window) as a Privacy-Shield-redacted JPEG image.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "active_window_only": ["type": "boolean", "description": "If true, crop strictly to the focused window."]
+                    ]
+                ]
+            ],
+            [
+                "name": "jarvis_click",
+                "description": "Safely click a macOS UI element by Accessibility `ax_id`, visible `text` (OCR + Jev icon grounding), or global logical `(x, y)` coordinates. Supports `background: true` to avoid hijacking the user's cursor.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "ax_id": ["type": "integer"],
+                        "text": ["type": "string"],
+                        "x": ["type": "number"],
+                        "y": ["type": "number"],
+                        "double_click": ["type": "boolean"],
+                        "right_click": ["type": "boolean"],
+                        "background": ["type": "boolean"]
+                    ]
+                ]
+            ],
+            [
+                "name": "jarvis_type",
+                "description": "Type text into the currently focused field (automatically blocked in macOS password fields).",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "text": ["type": "string"]
+                    ],
+                    "required": ["text"]
+                ]
+            ],
+            [
+                "name": "jarvis_hotkey",
+                "description": "Press a keyboard shortcut or key (e.g. `keys: [\"cmd\", \"c\"]` or `key: \"return\"`).",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "keys": ["type": "array", "items": ["type": "string"]],
+                        "key": ["type": "string"]
+                    ]
+                ]
+            ],
+            [
+                "name": "jarvis_scroll",
+                "description": "Scroll vertically or horizontally at an optional `(x, y)` point.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "dy": ["type": "integer"],
+                        "dx": ["type": "integer"],
+                        "x": ["type": "number"],
+                        "y": ["type": "number"]
+                    ]
+                ]
+            ],
+            [
+                "name": "jarvis_open_app",
+                "description": "Launch an installed macOS app from Applications (blocks hidden privacy apps).",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "app": ["type": "string"]
+                    ],
+                    "required": ["app"]
+                ]
+            ],
+            [
+                "name": "jarvis_open_url",
+                "description": "Open a public HTTP(S) URL in the default browser, reusing an existing tab on the same domain.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "url": ["type": "string"],
+                        "background": ["type": "boolean"]
+                    ],
+                    "required": ["url"]
+                ]
+            ],
+            [
+                "name": "jarvis_web_search",
+                "description": "Run a free DuckDuckGo web search without opening browser tabs.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "query": ["type": "string"]
+                    ],
+                    "required": ["query"]
+                ]
+            ],
+            [
+                "name": "jarvis_fetch_url",
+                "description": "Fetch readable text from a public HTTP(S) webpage (SSRF & DNS hardened).",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "url": ["type": "string"]
+                    ],
+                    "required": ["url"]
+                ]
+            ]
+        ]
+    }
+
+    // MARK: - JSON-RPC Framing Helpers
+
+    private static func textContent(_ text: String, isError: Bool = false) -> [String: Any] {
+        var out: [String: Any] = [
+            "content": [
+                ["type": "text", "text": text]
+            ]
+        ]
+        if isError {
+            out["isError"] = true
+        }
+        return out
+    }
+
+    private static func encodeJSONRPCResult(id: Any, result: [String: Any]) -> Data? {
+        let obj: [String: Any] = [
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": result
+        ]
+        return try? JSONSerialization.data(withJSONObject: obj)
+    }
+
+    private static func encodeJSONRPCError(id: Any, code: Int, message: String) -> Data? {
+        let obj: [String: Any] = [
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": [
+                "code": code,
+                "message": message
+            ]
+        ]
+        return try? JSONSerialization.data(withJSONObject: obj)
+    }
+}
+
+private final class SyncResponseBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var data: Data?
+
+    func set(_ value: Data?) {
+        lock.withLock { data = value }
+    }
+
+    func get() -> Data? {
+        lock.withLock { data }
+    }
+}
