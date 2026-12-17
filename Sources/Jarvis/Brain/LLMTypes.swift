@@ -339,6 +339,11 @@ public struct LLMRequestPayload: Sendable {
     public let apiKey: String
     public let customBaseURL: String?
     public let reasoningEffort: ReasoningEffortLevel
+    /// Extra HTTP headers for providers that ask for their own client identity
+    /// or session id (OpenCode Go: User-Agent, x-opencode-session).
+    public let extraHeaders: [String: String]
+    /// OpenCode Go's DeepSeek V4.1 Flash accepts low/high/max reasoning effort.
+    public let openCodeGo: Bool
 
     public init(
         systemPrompt: String,
@@ -347,7 +352,9 @@ public struct LLMRequestPayload: Sendable {
         modelID: String,
         apiKey: String,
         customBaseURL: String? = nil,
-        reasoningEffort: ReasoningEffortLevel = .lowest
+        reasoningEffort: ReasoningEffortLevel = .lowest,
+        extraHeaders: [String: String] = [:],
+        openCodeGo: Bool = false
     ) {
         self.systemPrompt = systemPrompt
         self.messages = messages
@@ -356,6 +363,8 @@ public struct LLMRequestPayload: Sendable {
         self.apiKey = apiKey
         self.customBaseURL = customBaseURL
         self.reasoningEffort = reasoningEffort
+        self.extraHeaders = extraHeaders
+        self.openCodeGo = openCodeGo
     }
 }
 

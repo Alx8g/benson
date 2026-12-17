@@ -160,6 +160,7 @@ public final class CustomOpenAIClient: JarvisLLMClient, @unchecked Sendable {
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         req.setValue("Jarvis Desktop", forHTTPHeaderField: "X-Title")
+        for (name, value) in payload.extraHeaders { req.setValue(value, forHTTPHeaderField: name) }
         req.httpBody = try JSONSerialization.data(withJSONObject: body, options: [.withoutEscapingSlashes])
 
         let (status, chunkStream) = try await LLMNetworking.streamData(for: req)
@@ -277,6 +278,7 @@ public final class CustomOpenAIClient: JarvisLLMClient, @unchecked Sendable {
         }
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("Jarvis Desktop", forHTTPHeaderField: "X-Title")
+        for (name, value) in payload.extraHeaders { req.setValue(value, forHTTPHeaderField: name) }
         req.httpBody = try JSONSerialization.data(withJSONObject: body, options: [.withoutEscapingSlashes])
 
         let (data, response) = try await session.data(for: req)
@@ -349,8 +351,17 @@ public final class CustomOpenAIClient: JarvisLLMClient, @unchecked Sendable {
             ],
             "tool_choice": toolChoice
         ]
-        if includeReasoningEffort, let effort = payload.reasoningEffort.customOpenAIValue(isLocal: isLocal) {
-            body["reasoning_effort"] = effort
+        if includeReasoningEffort {
+            if payload.openCodeGo {
+                // DeepSeek V4.1 Flash 1214 on OpenCode Go accepts low, high or max.
+                switch payload.reasoningEffort {
+                case .max: body["reasoning_effort"] = "max"
+                case .medium, .high: body["reasoning_effort"] = "high"
+                case .lowest, .low: body["reasoning_effort"] = "low"
+                }
+            } else if let effort = payload.reasoningEffort.customOpenAIValue(isLocal: isLocal) {
+                body["reasoning_effort"] = effort
+            }
         }
         return body
     }

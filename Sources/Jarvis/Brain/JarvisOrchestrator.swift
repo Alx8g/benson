@@ -246,7 +246,7 @@ public final class JarvisOrchestrator {
         switch route.label {
         case "Anthropic": AnthropicClient.shared.prewarmConnection()
         case "OpenAI": OpenAIClient.shared.prewarmConnection()
-        case "Custom": CustomOpenAIClient.shared.prewarmConnection(rawBaseURL: route.customBaseURL)
+        case "Custom", "OpenCode Go": CustomOpenAIClient.shared.prewarmConnection(rawBaseURL: route.customBaseURL)
         default: break
         }
     }
@@ -628,7 +628,9 @@ public final class JarvisOrchestrator {
                 modelID: modelID,
                 apiKey: route.apiKey,
                 customBaseURL: route.customBaseURL,
-                reasoningEffort: effort
+                reasoningEffort: effort,
+                extraHeaders: route.extraHeaders,
+                openCodeGo: route.isOpenCodeGo
             )
 
             guard let llmResult = try? await route.client.executePlanStreaming(payload, onActionReady: { step in
@@ -1697,7 +1699,9 @@ public final class JarvisOrchestrator {
                     modelID: modelID,
                     apiKey: route.apiKey,
                     customBaseURL: route.customBaseURL,
-                    reasoningEffort: effectiveEffort
+                    reasoningEffort: effectiveEffort,
+                    extraHeaders: route.extraHeaders,
+                    openCodeGo: route.isOpenCodeGo
                 )
 
                 // SSE Streaming Tool-Call Execution: start Action #1 the instant its closing `}` streams in!
@@ -3531,6 +3535,30 @@ public final class JarvisOrchestrator {
         let fastModel: String
         let visionModel: String
         let deepModel: String
+        let extraHeaders: [String: String]
+        let isOpenCodeGo: Bool
+
+        init(
+            label: String,
+            apiKey: String,
+            customBaseURL: String?,
+            client: JarvisLLMClient,
+            fastModel: String,
+            visionModel: String,
+            deepModel: String,
+            extraHeaders: [String: String] = [:],
+            isOpenCodeGo: Bool = false
+        ) {
+            self.label = label
+            self.apiKey = apiKey
+            self.customBaseURL = customBaseURL
+            self.client = client
+            self.fastModel = fastModel
+            self.visionModel = visionModel
+            self.deepModel = deepModel
+            self.extraHeaders = extraHeaders
+            self.isOpenCodeGo = isOpenCodeGo
+        }
 
         func modelID(for tier: ModelTier) -> String {
             switch tier {
@@ -3540,6 +3568,10 @@ public final class JarvisOrchestrator {
             }
         }
     }
+
+    /// One stable OpenCode Go session id for this app process (the gateway
+    /// uses it for routing and prompt-cache reuse).
+    private static let openCodeSessionID = "ses_benson_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
 
     private func resolveProviderRoute() -> ProviderRoute? {
         let state = AppState.shared
@@ -3589,8 +3621,24 @@ public final class JarvisOrchestrator {
                 deepModel: m
             )
         }()
+        // OpenCode Go: uses the OpenCode CLI's own sign-in on this Mac, so
+        // there is no API key to paste. DeepSeek V4.1 Flash 1214 reads screens.
+        let openCodeRoute: ProviderRoute? = OpenCodeCredentials.accessToken().map { token in
+            ProviderRoute(
+                label: "OpenCode Go",
+                apiKey: token,
+                customBaseURL: OpenCodeCredentials.baseURL,
+                client: CustomOpenAIClient.shared,
+                fastModel: OpenCodeCredentials.defaultModel,
+                visionModel: OpenCodeCredentials.defaultModel,
+                deepModel: OpenCodeCredentials.defaultModel,
+                extraHeaders: ["User-Agent": OpenCodeCredentials.userAgent, "x-opencode-session": Self.openCodeSessionID],
+                isOpenCodeGo: true
+            )
+        }
 
         switch state.providerChoice {
+        case .opencode: return openCodeRoute ?? anthropicRoute ?? openAIRoute ?? customRoute
         case .anthropic: return anthropicRoute ?? openAIRoute ?? customRoute
         case .openAI: return openAIRoute ?? anthropicRoute ?? customRoute
         case .custom: return customRoute ?? anthropicRoute ?? openAIRoute

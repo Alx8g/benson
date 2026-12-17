@@ -23,6 +23,7 @@ let package = Package(
             path: "Sources/Jarvis",
             exclude: ["LipSync"],
             linkerSettings: [
+                .linkedLibrary("sqlite3"),
                 .linkedFramework("AppKit"),
                 .linkedFramework("SwiftUI"),
                 .linkedFramework("AVFoundation"),

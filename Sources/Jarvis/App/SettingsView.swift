@@ -256,6 +256,7 @@ public struct SettingsView: View {
                 Picker("Provider", selection: $appState.providerChoice) {
                     Text("Anthropic (Recommended)").tag(LLMProviderChoice.anthropic)
                     Text("OpenAI").tag(LLMProviderChoice.openAI)
+                    Text("OpenCode Go").tag(LLMProviderChoice.opencode)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
@@ -296,7 +297,7 @@ public struct SettingsView: View {
                             dismissFocus()
                         }
                     )
-                } else {
+                } else if appState.providerChoice == .anthropic {
                     HStack(spacing: 6) {
                         Text("Model")
                             .font(.caption)
@@ -329,6 +330,33 @@ public struct SettingsView: View {
                             dismissFocus()
                         }
                     )
+                } else if appState.providerChoice == .opencode {
+                    HStack(spacing: 6) {
+                        Text("Model")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text("DeepSeek V4.1 Flash 1214")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Color.primary.opacity(0.07), in: Capsule())
+                        Spacer()
+                    }
+                    let credState = OpenCodeCredentials.credentialState()
+                    HStack(alignment: .top, spacing: 6) {
+                        Image(systemName: credState == .signedIn ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                            .foregroundStyle(credState == .signedIn ? .green : .orange)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(credState.summary)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text("Uses your OpenCode Go subscription through the OpenCode CLI sign-in on this Mac. No API key to paste.")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
                 }
             }
 

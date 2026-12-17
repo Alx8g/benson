@@ -8,6 +8,7 @@ public enum LLMProviderChoice: String, CaseIterable, Identifiable, Codable, Send
     case auto = "auto"
     case anthropic = "anthropic"
     case openAI = "openai"
+    case opencode = "opencode"
     case custom = "custom"
 
     public var id: String { rawValue }
@@ -17,6 +18,7 @@ public enum LLMProviderChoice: String, CaseIterable, Identifiable, Codable, Send
         case .auto: return "Auto"
         case .anthropic: return "Anthropic"
         case .openAI: return "OpenAI"
+        case .opencode: return "OpenCode Go"
         case .custom: return "Custom"
         }
     }

@@ -15,7 +15,7 @@
 
 ## Features
 
-- **Fast & low cost (BYOK):** Often faster than Skydive on common tasks, and at parity across most everyday desktop workflows (outside real-time games). Runs best with **Anthropic Claude Haiku 5.5** *(Recommended)* or **OpenAI GPT-6.1 Luna**, with optional local/custom endpoints (**Ollama**, **LM Studio**, **MLX**, **OpenRouter**) under Advanced.
+- **Fast & low cost (BYOK):** Often faster than Skydive on common tasks, and at parity across most everyday desktop workflows (outside real-time games). Runs best with **Anthropic Claude Haiku 5.5** *(Recommended)* or **OpenAI GPT-6.1 Luna**, with optional local/custom endpoints (**Ollama**, **LM Studio**, **MLX**, **OpenRouter**) under Advanced. **OpenCode Go** is also offered in Settings → Provider: it reuses the signed-in OpenCode CLI on this Mac (no API key to paste) with `deepseek-v4.1-flash`.
 - **Hands-free local voice ($0):** Native offline speech recognition (**Earlybird-29M** + optional **Parakeet Ultra** on the Apple Neural Engine). Say your wake word once to start a session, keep talking naturally, or redirect Benson mid-task.
 - **Instant local commands ($0):** Open and close apps or websites (reusing existing browser windows/tabs), live voice scrolling, live dictation, YouTube seeking, window tiling, screen recording, and multi-step undo.
 - **Native macOS UI:** Floating status pill (hidden from Benson's own screenshots), adaptive light/dark reply cards, on-screen annotations, interactive step-by-step guides, and an `Option + Space` Notch Command Bar.
@@ -38,7 +38,7 @@ open build/Benson.app
 ```
 
 1. Click **Benson** in the menu bar.
-2. Add an **Anthropic** *(Recommended)* or **OpenAI** API key.
+2. Add an **Anthropic** *(Recommended)* or **OpenAI** API key, or pick **OpenCode Go** to use your OpenCode CLI sign-in (no key to paste).
 3. Grant **Microphone**, **Accessibility**, and **Screen Recording** permissions.
 4. Say **"Benson, open YouTube"** or press **`Option + Space`** to type.
 

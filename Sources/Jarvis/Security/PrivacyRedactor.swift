@@ -13,6 +13,42 @@ private struct CompiledRegex: @unchecked Sendable {
 /// - Single-pass Vision OCR helper (`redactImageWithObservations` + `searchObservations`) eliminates double-OCR latency
 public enum PrivacyRedactor {
 
+    private final class SecretRegistry: @unchecked Sendable {
+        private let lock = NSLock()
+        private var values: [String] = []
+
+        func register(_ value: String) {
+            lock.lock()
+            defer { lock.unlock() }
+            if !values.contains(value) { values.append(value) }
+        }
+
+        func snapshot() -> [String] {
+            lock.lock()
+            defer { lock.unlock() }
+            return values
+        }
+    }
+
+    private static let secretRegistry = SecretRegistry()
+
+    /// Register a runtime secret (such as a token read from a local credential
+    /// store) so `redactText` always scrubs it. Kept in memory only.
+    public static func registerSecret(_ value: String) {
+        guard value.count >= 8 else { return }
+        secretRegistry.register(value)
+    }
+
+    private static func redactRegisteredSecrets(_ input: String) -> String {
+        let secrets = secretRegistry.snapshot()
+        guard !secrets.isEmpty else { return input }
+        var out = input
+        for secret in secrets where out.contains(secret) {
+            out = out.replacingOccurrences(of: secret, with: "[REDACTED_SECRET]")
+        }
+        return out
+    }
+
     private struct SecretScanHint {
         let mayHavePattern: Bool
         let mayHaveCard: Bool
@@ -201,9 +237,9 @@ public enum PrivacyRedactor {
 
     /// Redact recognized secrets from any text payload (AX tree values, clipboard, webpage text).
     public static func redactText(_ input: String) -> String {
-        let hint = scanSecretHint(input)
-        guard hint.mayHavePattern || hint.mayHaveCard else { return input }
-        var out = input
+        var out = redactRegisteredSecrets(input)
+        let hint = scanSecretHint(out)
+        guard hint.mayHavePattern || hint.mayHaveCard else { return out }
         if hint.mayHavePattern, let fused = fusedSecretRegex?.regex {
             let range = NSRange(location: 0, length: (out as NSString).length)
             out = fused.stringByReplacingMatches(in: out, range: range, withTemplate: "[REDACTED_SECRET]")
