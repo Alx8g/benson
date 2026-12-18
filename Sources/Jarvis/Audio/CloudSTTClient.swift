@@ -4,11 +4,13 @@ import Foundation
 /// - `appleLocal`: macOS 26+ on-device `SpeechAnalyzer` (with automatic macOS 14–15 fallback), $0
 /// - `earlybird`: Bundled native Swift + Accelerate `Earlybird-29M` (−90 ms predictive streaming + confidence-gated Parakeet fallback), $0
 /// - `parakeet`: Optional 100% offline CoreML ANE `Parakeet Ultra` (~80–110ms, auto-unloads on 60s sleep), $0
+/// - `barkClean`: 100% offline CoreML ANE Underdog Bark 3.0 Clean (the same dictation model Buddadawg uses), $0
 /// - `openAI`: Hybrid cloud refine via OpenAI `gpt-4o-mini-transcribe` (reuses saved OpenAI key)
 public enum STTProviderMode: String, CaseIterable, Identifiable, Codable, Sendable {
     case appleLocal = "apple"
     case earlybird = "earlybird"
     case parakeet = "parakeet"
+    case barkClean = "barkClean"
     case openAI = "openai"
 
     public var id: String { rawValue }
@@ -18,20 +20,21 @@ public enum STTProviderMode: String, CaseIterable, Identifiable, Codable, Sendab
         case .appleLocal: return "Apple"
         case .earlybird: return "Earlybird"
         case .parakeet: return "Parakeet"
+        case .barkClean: return "Bark Clean"
         case .openAI: return "OpenAI"
         }
     }
 
     public var modelID: String? {
         switch self {
-        case .appleLocal, .earlybird, .parakeet: return nil
+        case .appleLocal, .earlybird, .parakeet, .barkClean: return nil
         case .openAI: return "gpt-4o-mini-transcribe"
         }
     }
 
     public var endpointURL: URL? {
         switch self {
-        case .appleLocal, .earlybird, .parakeet: return nil
+        case .appleLocal, .earlybird, .parakeet, .barkClean: return nil
         case .openAI: return URL(string: "https://api.openai.com/v1/audio/transcriptions")
         }
     }

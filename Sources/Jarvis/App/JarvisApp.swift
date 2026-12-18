@@ -72,6 +72,11 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
         SileroVADController.shared.setEnabled(state.useSileroVAD)
 
         Task {
+            // Warm Bark 3.0 Clean at launch (same dictation model as Buddadawg): the first
+            // CoreML compile for this app bundle is one-time; later loads are near-instant.
+            if state.sttMode == .barkClean {
+                BarkCleanLocalSTT.shared.warmLoadIfInstalled()
+            }
             let perms = await WakeAndSTTManager.shared.requestPermissions()
             state.permissions.accessibility = AccessibilityEngine.shared.isTrusted(prompt: false)
             state.permissions.screenRecording = ScreenVisionEngine.shared.hasScreenRecordingPermission()
@@ -162,6 +167,11 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
                     ParakeetLocalSTT.shared.warmLoadIfInstalled()
                 } else {
                     ParakeetLocalSTT.shared.unloadFromMemory()
+                }
+                if isAwake && mode == .barkClean {
+                    BarkCleanLocalSTT.shared.warmLoadIfInstalled()
+                } else {
+                    BarkCleanLocalSTT.shared.unloadFromMemory()
                 }
             }
             .store(in: &cancellables)

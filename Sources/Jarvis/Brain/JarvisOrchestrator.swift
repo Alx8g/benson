@@ -231,7 +231,9 @@ public final class JarvisOrchestrator {
     public func prewarmActiveProvider() {
         let state = AppState.shared
         let mode = state.sttMode
-        if mode == .parakeet || (mode == .earlybird && ParakeetLocalSTT.isModelDownloaded()) {
+        if mode == .barkClean {
+            BarkCleanLocalSTT.shared.warmLoadIfInstalled()
+        } else if mode == .parakeet || (mode == .earlybird && ParakeetLocalSTT.isModelDownloaded()) {
             ParakeetLocalSTT.shared.warmLoadIfInstalled()
         } else {
             CloudSTTClient.shared.prewarm(mode: mode)

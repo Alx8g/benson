@@ -2744,6 +2744,13 @@ public final class WakeAndSTTManager {
                         wakeWord: wakeWord,
                         capturedViaWakeWord: wasWakeCaptured
                     )
+                case .barkClean:
+                    backendLabel = "Bark Clean"
+                    refined = await BarkCleanLocalSTT.shared.transcribe(
+                        pcm16k: pcmSnapshot,
+                        wakeWord: wakeWord,
+                        capturedViaWakeWord: wasWakeCaptured
+                    )
                 case .openAI(let apiKey):
                     backendLabel = "OpenAI"
                     if let raw = await CloudSTTClient.shared.transcribe(
@@ -2764,7 +2771,16 @@ public final class WakeAndSTTManager {
                 }
                 guard !Task.isCancelled, self.activeCloudRefineID == refineID else { return }
                 let finalCmd: String
-                if let r = refined, !r.text.isEmpty {
+                if case .barkClean = backend {
+                    // Bark 3.0 Clean is the dictation model: its transcript wins whenever it is available.
+                    if let r = refined, !r.text.isEmpty {
+                        finalCmd = r.text
+                        AppState.shared.appendLog("STT (Bark Clean \(r.latencyMs)ms): \(finalCmd)")
+                    } else {
+                        finalCmd = cmd
+                        AppState.shared.appendLog("STT (Apple fallback — Bark Clean unavailable): \(finalCmd)")
+                    }
+                } else if let r = refined, !r.text.isEmpty {
                     let chosen = Self.selectBestRefinedTranscript(apple: cmd, refined: r.text)
                     finalCmd = chosen.text
                     if chosen.usedRefined {
@@ -2793,6 +2809,7 @@ public final class WakeAndSTTManager {
 
     private enum RefinementBackend: Sendable {
         case parakeet
+        case barkClean
         case openAI(apiKey: String)
     }
 
@@ -2810,6 +2827,8 @@ public final class WakeAndSTTManager {
             return minConf >= EarlybirdLocalSTT.highConfidenceThreshold
         case .parakeet:
             return !AppState.shared.isParakeetInstalled
+        case .barkClean:
+            return false
         case .openAI:
             return !AppState.shared.hasOpenAIKey
         }
@@ -2818,13 +2837,18 @@ public final class WakeAndSTTManager {
     private func activeRefinementBackend(forLocalTranscript localCmd: String) -> RefinementBackend? {
         let mode = AppState.shared.sttMode
         guard mode != .appleLocal && mode != .earlybird else { return nil }
-        if Self.shouldSkipCloudRefine(for: localCmd) { return nil }
+        // Bark 3.0 Clean transcribes every command (its cleaned text is the transcript),
+        // so it is not skipped for instant commands or short utterances.
+        if mode != .barkClean && Self.shouldSkipCloudRefine(for: localCmd) { return nil }
         switch mode {
         case .appleLocal, .earlybird:
             return nil
         case .parakeet:
             guard ParakeetLocalSTT.isModelDownloaded() else { return nil }
             return .parakeet
+        case .barkClean:
+            guard BarkCleanLocalSTT.isModelDownloaded() else { return nil }
+            return .barkClean
         case .openAI:
             guard let key = KeychainStore.load(.openAI), !key.isEmpty else { return nil }
             return .openAI(apiKey: key)

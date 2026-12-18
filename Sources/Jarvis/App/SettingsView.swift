@@ -455,7 +455,15 @@ public struct SettingsView: View {
                 Text("Local Voice")
                     .font(.subheadline)
                     .frame(width: 84, alignment: .leading)
-                if !appState.isEarlybirdAvailable {
+                if BarkCleanLocalSTT.isModelDownloaded() {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.green)
+                    Text("Bark Clean 3.0 Ready ($0 offline · same dictation model as Buddadawg)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                } else if !appState.isEarlybirdAvailable {
                     Text("Earlybird weights missing (using Apple fallback)")
                         .font(.caption)
                         .foregroundStyle(.orange)

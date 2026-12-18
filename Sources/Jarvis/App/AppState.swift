@@ -480,7 +480,8 @@ public final class AppState: ObservableObject {
             }
         }
     }
-    /// Speech-to-text mode: Apple on-device (default), optional CoreML ANE Parakeet Ultra, or OpenAI gpt-4o-mini-transcribe.
+    /// Speech-to-text mode: Bark 3.0 Clean on-device when Buddadawg's model is installed,
+    /// Apple on-device, optional CoreML ANE Parakeet Ultra, or OpenAI gpt-4o-mini-transcribe.
     @Published public var sttMode: STTProviderMode {
         didSet { UserDefaults.standard.set(sttMode.rawValue, forKey: "jarvis.sttMode") }
     }
@@ -600,7 +601,9 @@ public final class AppState: ObservableObject {
         self.voiceReplyChoice = DarianVoiceChoice(rawValue: defaults.string(forKey: "jarvis.voiceReplyChoice") ?? "") ?? .off
         let earlybirdAvail = EarlybirdLocalSTT.isAvailableOnDisk()
         self.isEarlybirdAvailable = earlybirdAvail
-        self.sttMode = earlybirdAvail ? .earlybird : .appleLocal
+        // Same on-device dictation model as Buddadawg (Bark 3.0 Clean) when present;
+        // otherwise the bundled Earlybird stream or Apple's on-device speech.
+        self.sttMode = BarkCleanLocalSTT.isModelDownloaded() ? .barkClean : (earlybirdAvail ? .earlybird : .appleLocal)
         let savedShots = defaults.integer(forKey: "jarvis.screenshotHistoryTurns")
         self.screenshotHistoryTurns = savedShots >= 3 ? min(savedShots, 10) : 3
         self.preferActiveWindowCrop = defaults.object(forKey: "jarvis.preferActiveWindowCrop") as? Bool ?? false
