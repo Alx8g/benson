@@ -103,8 +103,13 @@ EOF
 SIGN_IDENTITY="${BENSON_SIGN_IDENTITY:-${JARVIS_SIGN_IDENTITY:-}}"
 if [[ -z "${SIGN_IDENTITY}" ]]; then
   DEV_ID="$(security find-identity -v -p codesigning 2>/dev/null | grep -m1 "Developer ID Application:" | sed -E 's/.*"([^"]+)".*/\1/' || true)"
+  APPLE_DEV="$(security find-identity -v -p codesigning 2>/dev/null | grep -m1 "Apple Development:" | sed -E 's/.*"([^"]+)".*/\1/' || true)"
   if [[ -n "${DEV_ID}" ]]; then
     SIGN_IDENTITY="${DEV_ID}"
+  elif [[ -n "${APPLE_DEV}" ]]; then
+    # A stable certificate keeps macOS permissions across rebuilds (ad-hoc
+    # signatures change every build, so Screen Recording/Accessibility drop).
+    SIGN_IDENTITY="${APPLE_DEV}"
   elif security find-identity -v -p codesigning 2>/dev/null | grep -q "Benson Local Dev"; then
     SIGN_IDENTITY="Benson Local Dev"
   elif security find-identity -v -p codesigning 2>/dev/null | grep -q "Jarvis Local Dev"; then
